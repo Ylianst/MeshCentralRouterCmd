@@ -237,7 +237,11 @@ namespace MeshCentralRouterCmd
             }
             if ((sender.tag.GetType() == typeof(UdpClient)) && (sender.endpoint != null))
             {
-                // This is a UDP socket, do nothing since it's always reading
+                // Keep at most one datagram in flight. Reading the next one only
+                // after the websocket send completes prevents an unbounded queue
+                // when the local UDP sender is faster than the remote connection.
+                UdpClient uclient = (UdpClient)sender.tag;
+                try { uclient.BeginReceive(new AsyncCallback(UClientEndReadWS), new object[] { this, sender, uclient }); } catch (Exception) { }
             }
         }
 
@@ -317,7 +321,7 @@ namespace MeshCentralRouterCmd
         {
             bytesToClient += length;
             bytesToClientCompressed += orglen;
-            Debug("#" + sender.id + ": Websocket binary data: " + length);
+            if (xdebug) { Debug("#" + sender.id + ": Websocket binary data: " + length); }
             if ((sender.tunneling == false) || (sender.tag == null)) return;
 
             if (sender.tag.GetType() == typeof(TcpClient))
@@ -326,7 +330,7 @@ namespace MeshCentralRouterCmd
                 TcpClient client = (TcpClient)sender.tag;
                 if (client != null) {
                     sender.Pause(); // Pause reading from the websocket until the data is sent on the TCP client
-                    Debug("#" + sender.id + ": Remote --> Local, " + length);
+                    if (xdebug) { Debug("#" + sender.id + ": Remote --> Local, " + length); }
                     try { client.GetStream().BeginWrite(data, offset, length, new AsyncCallback(ClientEndWrite), sender); } catch (Exception) { }
                 }
             }
@@ -372,7 +376,7 @@ namespace MeshCentralRouterCmd
             }
             catch (Exception) { ShutdownClients(client, null, wc, counter); return; }
 
-            Debug("#" + counter + ": ClientEndRead(" + len + ") - Local Read");
+            if (xdebug) { Debug("#" + counter + ": ClientEndRead(" + len + ") - Local Read"); }
             if (len > 0)
             {
                 // Forward the data & read again
@@ -380,7 +384,7 @@ namespace MeshCentralRouterCmd
                 {
                     mm.bytesToServer += len;
                     wc.tag2 = args; // When the websocket SendOK is triggered, read more data from the TCP client.
-                    Debug("#" + counter + ": Local --> Remote, " + len);
+                    if (xdebug) { Debug("#" + counter + ": Local --> Remote, " + len); }
                     mm.bytesToServerCompressed += wc.SendBinary(buf, 0, len);
                 }
                 catch (Exception)
@@ -417,7 +421,6 @@ namespace MeshCentralRouterCmd
             if (buf != null) {
                 mm.bytesToServer += buf.Length;
                 mm.bytesToServerCompressed += wc.SendBinary(buf, 0, buf.Length); // TODO: Do Async
-                try { uclient.BeginReceive(new AsyncCallback(UClientEndReadWS), new object[] { mm, wc, uclient }); } catch (Exception) { }
             }
         }
     }

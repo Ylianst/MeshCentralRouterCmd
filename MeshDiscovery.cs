@@ -185,8 +185,11 @@ namespace MeshCentralRouterCmd
                 foreach (IPAddress a in tif)
                 {
                     UdpClient c = (UdpClient)sessions[a];
-                    c.Close();
+                    if (c != null) c.Close();
                     sessions.Remove(a);
+                    UdpClient xc = (UdpClient)xsessions[a];
+                    if (xc != null) xc.Close();
+                    xsessions.Remove(a);
                     if (OnInterfaceChanged != null) OnInterfaceChanged(this, false, a);
                 }
             }

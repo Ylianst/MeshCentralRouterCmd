@@ -124,7 +124,7 @@ namespace MeshCentralRouterCmd
                 SetState(0);
                 return;
             }
-            await Task.Factory.StartNew(ReceiveLoop, CTS.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            await ReceiveLoop();
         }
 
         public async Task DisconnectAsync()
@@ -192,19 +192,19 @@ namespace MeshCentralRouterCmd
         public int SendString(string data)
         {
             if (state != ConnectionStates.Connected) return 0;
-            Log("WebSocketClient-SEND-String: " + data);
+            if (debug || onDebugMessage != null) { Log("WebSocketClient-SEND-String: " + data); }
             byte[] buf = UTF8Encoding.UTF8.GetBytes(data);
             return SendFragment(buf, 0, buf.Length, 129, true);
         }
 
         public int SendBinary(byte[] data)
         {
-            Log("WebSocketClient-SEND-Binary-Len:" + data.Length);
+            if (debug || onDebugMessage != null) { Log("WebSocketClient-SEND-Binary-Len:" + data.Length); }
             return SendFragment(data, 0, data.Length, 130, false);
         }
 
         public int SendBinary(byte[] data, int offset, int len) {
-            Log("WebSocketClient-SEND-Binary-Len:" + len);
+            if (debug || onDebugMessage != null) { Log("WebSocketClient-SEND-Binary-Len:" + len); }
             return SendFragment(data, offset, len, 130, false);
         }
 
@@ -222,7 +222,7 @@ namespace MeshCentralRouterCmd
 
         // This controls the flow of fragments being sent, queuing send operations if needed
         private Task pendingSend = null;
-        private List<pendingSendClass> pendingSends = new List<pendingSendClass>();
+        private Queue<pendingSendClass> pendingSends = new Queue<pendingSendClass>();
         private class pendingSendClass
         {
             public pendingSendClass(byte[] data, int offset, int len, byte op) { this.data = data; this.offset = offset; this.len = len; this.op = op; }
@@ -252,7 +252,7 @@ namespace MeshCentralRouterCmd
                 if (pendingSend != null)
                 {
                     // A send operating is already being processes, queue this send.
-                    pendingSends.Add(new pendingSendClass(data, offset, len, op));
+                    pendingSends.Enqueue(new pendingSendClass(data, offset, len, op));
                 }
                 else
                 {
@@ -276,8 +276,7 @@ namespace MeshCentralRouterCmd
                 if (pendingSends.Count > 0)
                 {
                     // There is more send operation pending, send the next one now.
-                    pendingSendClass p = pendingSends[0];
-                    pendingSends.RemoveAt(0);
+                    pendingSendClass p = pendingSends.Dequeue();
                     ArraySegment<byte> arr = new ArraySegment<byte>(p.data, p.offset, p.len);
                     WebSocketMessageType msgType = ((p.op == 129) ? WebSocketMessageType.Text : WebSocketMessageType.Binary);
                     pendingSend = ws.SendAsync(arr, msgType, true, CTS.Token);
@@ -287,7 +286,7 @@ namespace MeshCentralRouterCmd
             if ((q == true) && (onSendOk != null)) { onSendOk(this); }
         }
 
-        private void ReceiveLoop()
+        private async Task ReceiveLoop()
         {
             SetState(ConnectionStates.Connected);
             var loopToken = CTS.Token;
@@ -299,14 +298,13 @@ namespace MeshCentralRouterCmd
             {
                 while (!loopToken.IsCancellationRequested)
                 {
+                    outputStream?.Dispose();
                     outputStream = new MemoryStream(8192);
                     do
                     {
                         try
                         {
-                            Task<WebSocketReceiveResult> t = ws.ReceiveAsync(bufferEx, CTS.Token);
-                            t.Wait();
-                            receiveResult = t.Result;
+                            receiveResult = await ws.ReceiveAsync(bufferEx, loopToken).ConfigureAwait(false);
                             if (receiveResult.MessageType != WebSocketMessageType.Close) { outputStream.Write(buffer, 0, receiveResult.Count); }
                         }
                         catch (Exception)
@@ -320,24 +318,24 @@ namespace MeshCentralRouterCmd
                     if (receiveResult.MessageType == WebSocketMessageType.Close) break;
                     outputStream.Position = 0;
 
-                    receiveLock.Wait(); // Pause reading if needed
+                    await receiveLock.WaitAsync(loopToken).ConfigureAwait(false); // Pause reading if needed
                     receiveLock.Release();
 
                     if (receiveResult.MessageType == WebSocketMessageType.Text)
                     {
-                        Log("Websocket got string data, len = " + (int)outputStream.Length);
+                        if (debug || onDebugMessage != null) { Log("Websocket got string data, len = " + (int)outputStream.Length); }
                         TlsDump("InStr", outputStream.GetBuffer(), 0, (int)outputStream.Length);
                         if (onStringData != null) { onStringData(this, UTF8Encoding.UTF8.GetString(outputStream.GetBuffer(), 0, (int)outputStream.Length), (int)outputStream.Length); }
                     }
                     else if (receiveResult.MessageType == WebSocketMessageType.Binary)
                     {
-                        Log("Websocket got binary data, len = " + (int)outputStream.Length);
+                        if (debug || onDebugMessage != null) { Log("Websocket got binary data, len = " + (int)outputStream.Length); }
                         TlsDump("InBin", outputStream.GetBuffer(), 0, (int)outputStream.Length);
                         if (onBinaryData != null) { onBinaryData(this, outputStream.GetBuffer(), 0, (int)outputStream.Length, (int)outputStream.Length); }
                     }
                 }
             }
-            catch (TaskCanceledException) { }
+            catch (OperationCanceledException) { }
             finally
             {
                 outputStream?.Dispose();
